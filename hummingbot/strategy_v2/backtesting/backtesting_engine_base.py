@@ -375,14 +375,17 @@ class BacktestingEngineBase:
         mid_price = Decimal(str(row["close_bt"]))
 
         # Build positions_held from aggregated position holds (like orchestrator)
+        # A hold that went flat keeps its realized PnL, so count every hold, net of its fees.
         positions_held = []
+        position_realized = 0.0
         for ph in self.active_position_holds.values():
+            summary = ph.get_position_summary(mid_price)
+            position_realized += float(summary.realized_pnl_quote - summary.cum_fees_quote)
             if not ph.is_closed:
-                positions_held.append(ph.get_position_summary(mid_price))
+                positions_held.append(summary)
         self.controller.positions_held = positions_held
 
         # Compute PnL components
-        position_realized = sum(float(ps.realized_pnl_quote) for ps in positions_held)
         position_unrealized = sum(float(ps.unrealized_pnl_quote) for ps in positions_held)
         total_pnl = self._executor_realized_pnl + position_realized + position_unrealized
 
@@ -618,7 +621,8 @@ class BacktestingEngineBase:
             if position_holds and final_price is not None:
                 for ph in position_holds:
                     summary = ph.get_position_summary(final_price)
-                    position_realized_pnl += float(summary.realized_pnl_quote)
+                    # Held fills' fees are not in executor_pnl, so net them here
+                    position_realized_pnl += float(summary.realized_pnl_quote - summary.cum_fees_quote)
                     unrealized_pnl_quote += float(summary.unrealized_pnl_quote)
 
             net_pnl_quote = float(executor_pnl) + position_realized_pnl
@@ -628,10 +632,11 @@ class BacktestingEngineBase:
             executors_df["close_type_name"] = executors_df["close_type"].apply(lambda x: x.name)
             close_types = executors_df.groupby("close_type_name")["timestamp"].count().to_dict()
 
-            # Accuracy and volume metrics use non-hold executors only
+            # Accuracy metrics use non-hold executors only; volume also counts held fills
             non_hold_with_position = non_hold_executors[non_hold_executors["net_pnl_quote"] != 0]
             total_executors_with_position = non_hold_with_position.shape[0]
-            total_volume = non_hold_with_position["filled_amount_quote"].sum()
+            held_volume = executors_df.loc[~non_hold_mask, "filled_amount_quote"].sum()
+            total_volume = non_hold_with_position["filled_amount_quote"].sum() + held_volume
             total_long = (non_hold_with_position["side"] == TradeType.BUY).sum()
             total_short = (non_hold_with_position["side"] == TradeType.SELL).sum()
             correct_long = ((non_hold_with_position["side"] == TradeType.BUY) & (non_hold_with_position["net_pnl_quote"] > 0)).sum()
