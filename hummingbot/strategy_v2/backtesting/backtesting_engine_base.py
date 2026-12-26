@@ -161,6 +161,10 @@ class BacktestingEngineBase:
     #: making base cools down for 15s by default, the directional one for 300s).
     DEFAULT_TERMINATED_EXECUTORS_WINDOW: float = 60 * 60
 
+    #: Executor types whose simulators charge the round trip (``2 * trade_cost``) on every row,
+    #: before any exit. When one is stopped with ``keep_position``, only the entry fee was paid.
+    ROUND_TRIP_FEE_EXECUTOR_TYPES = ("position_executor", "dca_executor")
+
     def __init__(self, terminated_executors_window: Optional[float] = DEFAULT_TERMINATED_EXECUTORS_WINDOW):
         """
         Args:
@@ -591,6 +595,9 @@ class BacktestingEngineBase:
                 self._cumulative_volume += float(executor_info.filled_amount_quote)
                 if action.keep_position and executor_info.filled_amount_quote > 0:
                     executor_info.close_type = CloseType.POSITION_HOLD
+                    if executor_info.type in self.ROUND_TRIP_FEE_EXECUTOR_TYPES:
+                        # The position is kept, not exited, so only the entry fee was paid
+                        executor_info.cum_fees_quote = executor_info.cum_fees_quote / 2
                     # Enqueue for position hold creation at START of next tick
                     self._pending_position_hold_executors.append(executor_info)
                 else:

@@ -12,6 +12,7 @@ from hummingbot.core.data_type.common import TradeType
 from hummingbot.strategy_v2.backtesting.backtesting_engine_base import BacktestingEngineBase, BacktestPositionHold
 from hummingbot.strategy_v2.executors.position_executor.data_types import PositionExecutorConfig, TripleBarrierConfig
 from hummingbot.strategy_v2.models.base import RunnableStatus
+from hummingbot.strategy_v2.models.executor_actions import StopExecutorAction
 from hummingbot.strategy_v2.models.executors import CloseType
 from hummingbot.strategy_v2.models.executors_info import ExecutorInfo
 
@@ -308,6 +309,39 @@ class TestPositionHoldFees(unittest.TestCase):
         self.assertAlmostEqual(point["total_pnl"], 0.799)
         # The controller still sees open holds only
         self.assertEqual(engine.controller.positions_held, [])
+
+    def _stop_and_keep(self, executor_type, cum_fees_quote):
+        """Stop a running simulated executor with keep_position and return what the hold receives."""
+        info = _make_executor_info("kept_1", TradeType.BUY, Decimal("100"), cum_fees_quote=cum_fees_quote,
+                                   close_type=None)
+        info.type = executor_type
+        sim = MagicMock()
+        sim.config = info.config
+        sim.get_executor_info_at_timestamp = MagicMock(return_value=info)
+        engine = BacktestingEngineBase()
+        engine._reset_simulation_state()
+        engine.controller = MagicMock()
+        engine.active_executor_simulations = [sim]
+
+        engine.handle_stop_action(
+            StopExecutorAction(controller_id="c1", executor_id="kept_1", keep_position=True), 2000.0)
+
+        self.assertEqual(len(engine._pending_position_hold_executors), 1)
+        engine._update_positions_from_stopped_executors()
+        return info, next(iter(engine.active_position_holds.values()))
+
+    def test_kept_position_executor_pays_entry_fee_only(self):
+        # The simulator charges 2 * trade_cost (0.2 on 100 at 0.1%), but the position was never exited
+        info, hold = self._stop_and_keep("position_executor", Decimal("0.2"))
+        self.assertEqual(info.close_type, CloseType.POSITION_HOLD)
+        self.assertEqual(info.cum_fees_quote, Decimal("0.1"))
+        self.assertEqual(hold.cum_fees_quote, Decimal("0.1"))
+
+    def test_kept_order_executor_fee_is_unchanged(self):
+        # The order simulator already charges only the fill's fee
+        info, hold = self._stop_and_keep("order_executor", Decimal("0.1"))
+        self.assertEqual(info.cum_fees_quote, Decimal("0.1"))
+        self.assertEqual(hold.cum_fees_quote, Decimal("0.1"))
 
 
 if __name__ == "__main__":
